@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Контур · Пробный экзамен</title>
+<style>
+*{box-sizing:border-box}
+html,html:fullscreen{background:#eef3f6;color:#152c42;font:17px/1.55 system-ui;overflow:auto}
+body{margin:auto;max-width:800px;padding:5vh 18px}
+header{display:flex;justify-content:space-between;align-items:center;margin-bottom:30px}
+b{letter-spacing:2px;color:#086454}
+main{padding:clamp(20px,5vw,48px);background:white;border:1px solid #dae4e7;border-radius:24px}
+h1{font-size:clamp(28px,5vw,40px);line-height:1.12;margin:12px 0 24px;letter-spacing:-1px}
+p,small{color:#486172}
+button,label{display:block;padding:15px 20px;border-radius:12px;font:inherit;cursor:pointer;margin-top:12px}
+label{border:1px solid #ccd9de}
+label:has(:checked){background:#dcf6eb;border-color:#067661}
+button{border:0;color:white;background:#086454;font-weight:600;margin-top:24px}
+button:disabled{opacity:.5}
+progress{width:100%;accent-color:#086454}
+iframe{width:100%;height:94px;border:0}
+#note{white-space:pre-line}
+</style>
+<header><b>◉ КОНТУР</b><span id="clock">03:00</span></header>
+<main>
+<section id="intro">
+<small>Информатика · 3 вопроса</small>
+<h1>Пробный экзамен</h1>
+<p>У тебя три минуты. Выход из полноэкранного режима, смена вкладки или потеря фокуса окна сразу аннулируют попытку. Выйти можно в любой момент клавишей Esc.</p>
+<p id="privacy"></p>
+<button id="start">Начать на весь экран</button>
+</section>
+<form id="quiz" hidden>
+<small id="step"></small>
+<progress max="3" value="0"></progress>
+<iframe tabindex="-1" style="pointer-events:none" sandbox title="Условие вопроса"></iframe>
+<div id="options"></div>
+<button id="next">Далее</button>
+</form>
+<section id="result" hidden><h1 id="headline"></h1><p id="reason"></p><button id="again">Новая попытка</button></section>
+<p role="status" id="note"></p>
+</main>
+<script>
+const get = id => document.getElementById(id);
+const questions = [
+ ['Сколько бит в одном байте?', ['4','8','16'],1],
+ ['Какой язык отвечает за стили веб-страницы?', ['CSS','SQL','HTML'],0],
+ ['Как записать число 5 в двоичной системе?', ['110','100','101'],2]
+];
+const api = ''; // URL обработчика или пустая строка для статического режима
+get('privacy').textContent = api
+ ? 'Сервер получит случайный номер попытки, время, этапы и причину завершения. Камера и микрофон не используются.'
+ : 'Журнал остаётся в этой вкладке. Камера и микрофон не используются.';
+let active = false;
+let index = 0;
+let score = 0;
+let deadline;
+let attempt;
+let timer;
+function record(event) {
+ const entry = {attempt,event,time:Date.now()};
+ try { sessionStorage.setItem('contour-last', JSON.stringify(entry)); }
+ catch { get('note').textContent='Журнал вкладки недоступен.'; }
+ if (api) fetch(api,{method:'POST',body:JSON.stringify(entry),keepalive:true})
+   .then(response => {if (!response.ok) throw Error()})
+   .catch(()=>{get('note').textContent='Сервер не подтвердил запись события.'});
+}
+function finish(event,reason) {
+ if (!active) return;
+ active = false;
+ clearInterval(timer);
+ get('quiz').hidden = true;
+ get('result').hidden = false;
+ get('headline').textContent = event === 'submit' ? 'Результат · '+score+' из 3' : 'Попытка аннулирована';
+ get('reason').textContent = reason;
+ if (document.fullscreenElement) document.exitFullscreen().catch(()=>{});
+ record(event);
+}
+function check() {
+ if (!active) return;
+ const left = Math.ceil((deadline-Date.now())/1000);
+ if (left <= 0) return finish('timeout','Время закончилось.');
+ if (!document.fullscreenElement) return finish('exit','Выход из полноэкранного режима.');
+ if (document.hidden) return finish('hidden','Вкладка скрыта.');
+ get('clock').textContent = '0'+Math.floor(left/60)+':'+String(left%60).padStart(2,'0');
+}
+function render() {
+ const [title,choices] = questions[index];
+ get('step').textContent = 'Вопрос '+(index+1)+' из 3';
+ document.querySelector('progress').value=index+1;
+ document.querySelector('iframe').srcdoc='<body style="margin:14px 0;font:600 21px system-ui;color:#152c42">'+title+'</body>';
+ get('options').replaceChildren();
+ choices.forEach((choice,i)=>{
+   const label=document.createElement('label');
+   const radio=document.createElement('input');
+   radio.type='radio';
+   radio.name='answer';
+   radio.required=true;
+   radio.value=i;
+   label.append(radio,' '+choice);
+   get('options').append(label);
+ });
+ get('next').textContent=index===2?'Завершить':'Далее';
+}
+get('start').onclick=async()=>{
+ get('start').disabled=true;
+ try {
+   attempt=crypto.randomUUID();
+   sessionStorage.setItem('contour-check','1');
+   await document.documentElement.requestFullscreen();
+ } catch {
+   get('note').textContent='Разреши полноэкранный режим и хранение данных вкладки. Открой страницу напрямую в браузере на компьютере.';
+   get('start').disabled=false;
+   return;
+ }
+ get('note').textContent='';
+ get('intro').hidden=true;
+ get('quiz').hidden=false;
+ deadline=Date.now()+180000;
+ active=true;
+ record('start');
+ render();
+ timer=setInterval(check,500);
+ check();
+};
+get('quiz').onsubmit=e=>{
+ e.preventDefault();
+ check();
+ if (!active) return;
+ if (Number(new FormData(e.target).get('answer'))===questions[index][2]) score++;
+ index++;
+ if (index===questions.length) finish('submit','Ответы приняты.');
+ else {record('next');render()}
+};
+document.addEventListener('fullscreenchange',check);
+document.addEventListener('visibilitychange',check);
+window.addEventListener('blur',()=>{
+ finish('blur','Окно потеряло фокус.');
+});
+window.addEventListener('pagehide',()=>finish('leave','Страница закрыта.'));
+get('again').onclick=()=>{sessionStorage.removeItem('contour-last');location.reload()};
+const previous=JSON.parse(sessionStorage.getItem('contour-last') || 'null');
+if (previous && ['start','next','leave'].includes(previous.event)) {
+ get('note').textContent='Предыдущая попытка аннулирована при уходе со страницы.';
+}
+</script>
+</html>
