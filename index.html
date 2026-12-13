@@ -42,15 +42,39 @@ iframe{width:100%;height:94px;border:0}
 </main>
 <script>
 const get = id => document.getElementById(id);
-const questions = [
- ['Сколько бит в одном байте?', ['4','8','16'],1],
- ['Какой язык отвечает за стили веб-страницы?', ['CSS','SQL','HTML'],0],
- ['Как записать число 5 в двоичной системе?', ['110','100','101'],2]
-];
-const api = ''; // URL обработчика или пустая строка для статического режима
+const api = '';
+function shuffle(items) {
+ for (let i=items.length-1;i>0;i--) {
+   const j=Math.floor(Math.random()*(i+1));
+   [items[i],items[j]]=[items[j],items[i]];
+ }
+ return items;
+}
+function variant() {
+ const n=()=> 12+Math.floor(Math.random()*80);
+ const bytes=n(), binary=n(), bits=4+Math.floor(Math.random()*7);
+ return shuffle([
+   ['Сколько бит в '+bytes+' байтах?',bytes*8,8],
+   ['Какое десятичное число записано как '+binary.toString(2)+'₂?',binary,1],
+   ['Сколько разных кодов длины '+bits+' бит существует?',2**bits,2**(bits-2)]
+ ]).map(([title,value,delta])=>{
+   const choices=shuffle([value,value+delta,value-delta,value+2*delta]);
+   return [title,choices,choices.indexOf(value)];
+ });
+}
+const questions=api?[]:variant();
+async function request(event,answer) {
+ const response=await fetch(api,{
+   method:'POST',body:JSON.stringify({attempt,event,index,answer}),
+   keepalive:true,signal:AbortSignal.timeout(8000)
+ });
+ if (!response.ok) throw Error('Запрос отклонён');
+ return response.json();
+}
+
 get('privacy').textContent = api
- ? 'Сервер получит случайный номер попытки, время, этапы и причину завершения. Камера и микрофон не используются.'
- : 'Журнал остаётся в этой вкладке. Камера и микрофон не используются.';
+ ? 'Сервер проверяет ответы и хранит номер попытки, время, результат и причину завершения. Камера и микрофон не используются.'
+ : 'Тренировка без сервера. Результат считается в этой вкладке. Камера и микрофон не используются.';
 let active = false;
 let index = 0;
 let score = 0;
@@ -61,9 +85,7 @@ function record(event) {
  const entry = {attempt,event,time:Date.now()};
  try { sessionStorage.setItem('contour-last', JSON.stringify(entry)); }
  catch { get('note').textContent='Журнал вкладки недоступен.'; }
- if (api) fetch(api,{method:'POST',body:JSON.stringify(entry),keepalive:true})
-   .then(response => {if (!response.ok) throw Error()})
-   .catch(()=>{get('note').textContent='Сервер не подтвердил запись события.'});
+ if (api && !['start','next','submit'].includes(event)) request(event).catch(()=>{get('note').textContent='Сервер не подтвердил запись события.'});
 }
 function finish(event,reason) {
  if (!active) return;
@@ -78,9 +100,10 @@ function finish(event,reason) {
 }
 function check() {
  if (!active) return;
- const left = Math.ceil((deadline-Date.now())/1000);
+ const left = Math.ceil((deadline-performance.now())/1000);
  if (left <= 0) return finish('timeout','Время закончилось.');
  if (!document.fullscreenElement) return finish('exit','Выход из полноэкранного режима.');
+ if (!document.hasFocus()) return finish('blur','Окно потеряло фокус.');
  if (document.hidden) return finish('hidden','Вкладка скрыта.');
  get('clock').textContent = '0'+Math.floor(left/60)+':'+String(left%60).padStart(2,'0');
 }
@@ -106,32 +129,63 @@ get('start').onclick=async()=>{
  get('start').disabled=true;
  try {
    attempt=crypto.randomUUID();
+   if (!document.fullscreenEnabled) throw Error('Полноэкранный режим недоступен в этом браузере.');
    sessionStorage.setItem('contour-check','1');
    await document.documentElement.requestFullscreen();
- } catch {
-   get('note').textContent='Разреши полноэкранный режим и хранение данных вкладки. Открой страницу напрямую в браузере на компьютере.';
+ } catch (error) {
+   get('note').textContent='Запуск прерван. '+error.message;
    get('start').disabled=false;
    return;
  }
  get('note').textContent='';
  get('intro').hidden=true;
  get('quiz').hidden=false;
- deadline=Date.now()+180000;
+ deadline=performance.now()+180000;
  active=true;
  record('start');
- render();
  timer=setInterval(check,500);
  check();
+ if (!active) return;
+ if (api) {
+   get('quiz').hidden=true;
+   get('note').textContent='Загрузка задания…';
+   try {
+     const data=await request('start');
+     if (!active) return;
+     questions.push(data.question);
+   } catch {
+     return finish('error','Сервер не подтвердил начало попытки.');
+   } finally {get('note').textContent=''}
+ }
+ if (!active) return;
+ get('quiz').hidden=false;
+ render();
 };
-get('quiz').onsubmit=e=>{
+get('quiz').onsubmit=async e=>{
  e.preventDefault();
  check();
- if (!active) return;
- if (Number(new FormData(e.target).get('answer'))===questions[index][2]) score++;
+ if (!active || get('next').disabled) return;
+ const answer=Number(new FormData(e.target).get('answer'));
+ if (api) {
+   get('next').disabled=true;
+   get('options').inert=true;
+   try {
+     const data=await request('answer',answer);
+     if (!active) return;
+     if (index===2) score=data.score;
+     else questions.push(data.question);
+   } catch {
+     return finish('error','Сервер не подтвердил ответ. Результат не показан.');
+   } finally {
+     get('next').disabled=false;
+     get('options').inert=false;
+   }
+ } else if (answer===questions[index][2]) score++;
  index++;
- if (index===questions.length) finish('submit','Ответы приняты.');
+ if (index===3) finish('submit','Ответы приняты.');
  else {record('next');render()}
 };
+document.addEventListener('freeze',()=>finish('leave','Страница приостановлена.'));
 document.addEventListener('fullscreenchange',check);
 document.addEventListener('visibilitychange',check);
 window.addEventListener('blur',()=>{
